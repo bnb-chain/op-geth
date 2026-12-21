@@ -1,0 +1,41 @@
+# Optional local settings for geth --config. The ordinary transaction pool and
+# block builder share one declared gas cap. Omit or set zero for 16,777,216.
+# Values above the default are capped at it. Bundle gas accounting is separate.
+[Eth.Miner]
+TxGasLimit = 8000000
+
+# Opcode limits apply only to ordinary transactions selected from the pool.
+# Omitted or negative = unlimited. Zero = no units allowed.
+# Positive limits are inclusive. A transaction is skipped if any limit is exceeded.
+# Forced transactions, generated TxDAG, block import and eth_call are exempt.
+# All frames share the transaction budget, including reverted child frames.
+# Higher nonces stay queued until the gap is filled or the pool expires them.
+[Miner]
+
+# Executed contract creation opcodes. Top-level deployment is not an opcode.
+MaxCreate = 64
+MaxCreate2 = 64
+MaxTotalCreates = 64
+
+# LOG0 through LOG4 have zero through four topics respectively.
+MaxLog0 = 256
+MaxLog1 = 256
+MaxLog2 = 256
+MaxLog3 = 256
+MaxLog4 = 256
+# Combined count of all five LOG opcodes.
+MaxTotalLogs = 256
+# Cumulative data bytes excluding topics. Zero still permits empty data.
+MaxLogDataSize = 65536
+
+# Evict an opcode-rejected transaction by hash after rollback (default true).
+# No sender or nonce is blacklisted.
+# Setting false keeps the packing checks but disables eviction and caching.
+RemoveExceededTx = true
+# Remember the exact hash locally for five minutes to prevent re-broadcast
+# loops. The initial send may already have returned a hash. A retry during
+# the TTL returns an error. Entries expire without automatic resubmission.
+ExceededTxCacheTTL = "5m"
+# Maximum number of rejected transaction hashes. Zero size or TTL disables
+# caching while keeping eviction. Restarts clear this in-memory cache.
+ExceededTxCacheSize = 100000

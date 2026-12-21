@@ -41,6 +41,7 @@ import (
 	"github.com/ethereum/go-ethereum/internal/version"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
+	"github.com/ethereum/go-ethereum/miner"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/naoina/toml"
@@ -95,6 +96,7 @@ type gethConfig struct {
 	Node     node.Config
 	Ethstats ethstatsConfig
 	Metrics  metrics.Config
+	Miner    *miner.PackingLimits `toml:",omitempty"`
 }
 
 func loadConfig(file string, cfg *gethConfig) error {
@@ -105,6 +107,9 @@ func loadConfig(file string, cfg *gethConfig) error {
 	defer f.Close()
 
 	err = tomlSettings.NewDecoder(bufio.NewReader(f)).Decode(cfg)
+	if err == nil && cfg.Miner != nil {
+		cfg.Eth.Miner.PackingLimits = cfg.Miner
+	}
 	// Add file name to errors that have a line number.
 	if _, ok := err.(*toml.LineError); ok {
 		err = errors.New(file + ", " + err.Error())

@@ -1798,8 +1798,11 @@ func setMiner(ctx *cli.Context, cfg *miner.Config) {
 	if ctx.IsSet(MevBundleGasPriceFloorFlag.Name) {
 		cfg.Mev.MevBundleGasPriceFloor = ctx.Int64(MevBundleGasPriceFloorFlag.Name)
 	}
-	// Set the maximum gas allowed per individual transaction to the default 16,777,216
-	cfg.TxGasLimit = params.MaxTxGas
+	// Share one cap between txpool admission and ordinary transaction selection.
+	// A local setting may tighten the default but must never raise it.
+	if cfg.TxGasLimit == 0 || cfg.TxGasLimit > params.MaxTxGas {
+		cfg.TxGasLimit = params.MaxTxGas
+	}
 }
 
 func setRequiredBlocks(ctx *cli.Context, cfg *ethconfig.Config) {

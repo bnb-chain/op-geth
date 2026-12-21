@@ -596,6 +596,23 @@ func (s *MVStates) RecordNewTx(index int) {
 	s.recordingWrite = true
 }
 
+// DiscardTxRecording removes the current candidate's uncommitted events.
+// Called by the recording goroutine on failure, before another
+// RecordNewTx can flush this batch. Previous batches may already be in flight.
+func (s *MVStates) DiscardTxRecording(index int) {
+	if !s.asyncRunning {
+		return
+	}
+	for i := s.rwEventCacheIndex - 1; i >= 0; i-- {
+		if s.rwEventCache[i].Event == NewTxRWEvent {
+			if s.rwEventCache[i].Index == index {
+				s.rwEventCacheIndex = i
+			}
+			return
+		}
+	}
+}
+
 func (s *MVStates) RecordReadDone() {
 	s.recordingRead = false
 }

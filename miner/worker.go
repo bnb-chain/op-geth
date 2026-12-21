@@ -125,7 +125,9 @@ type environment struct {
 
 	UnRevertible mapset.Set[common.Hash]
 
-	gasForTxDAG uint64 // gas reserved for the txdag
+	gasForTxDAG uint64             // gas reserved for the txdag
+	packing     *packingPolicy     // non-nil only during optional sequencer selection
+	rejections  *packingRejections // private to this candidate, never copied
 }
 
 // copy creates a deep copy of environment.
@@ -210,6 +212,7 @@ type intervalAdjust struct {
 // and gathering the sealing result.
 type worker struct {
 	config      *Config
+	packing     *packingPolicy
 	chainConfig *params.ChainConfig
 	engine      consensus.Engine
 	eth         Backend
@@ -291,6 +294,7 @@ func (w *worker) StartStateFix(id engine.PayloadID, parentHash common.Hash) erro
 func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus.Engine, eth Backend, mux *event.TypeMux, isLocalBlock func(header *types.Header) bool, init bool) *worker {
 	worker := &worker{
 		config:             config,
+		packing:            newPackingPolicy(config.PackingLimits),
 		chainConfig:        chainConfig,
 		engine:             engine,
 		eth:                eth,
@@ -646,7 +650,8 @@ func (w *worker) mainLoop() {
 				blobTxs := newTransactionsByPriceAndNonce(w.current.signer, nil, w.current.header.BaseFee)  // Empty bag, don't bother optimising
 
 				tcount := w.current.tcount
-				w.commitTransactions(w.current, plainTxs, blobTxs, nil)
+				// Incremental pending updates must never apply the packing policy.
+				w.commitTransactions(w.current, plainTxs, blobTxs, nil, nil)
 
 				// Only update the snapshot if any new transactions were added
 				// to the pending block
@@ -913,10 +918,16 @@ func (w *worker) commitBlobTransaction(env *environment, tx *types.Transaction) 
 // applyTransaction runs the transaction. If execution fails, state and gas pool are reverted.
 func (w *worker) applyTransaction(env *environment, tx *types.Transaction) (*types.Receipt, error) {
 	var (
-		snap = env.state.Snapshot()
-		gp   = env.gasPool.Gas()
+		snap    = env.state.Snapshot()
+		gp      = env.gasPool.Gas()
+		receipt *types.Receipt
+		err     error
 	)
-	receipt, err := core.ApplyTransaction(w.chainConfig, w.chain, &env.coinbase, env.gasPool, env.state, env.header, tx, &env.header.GasUsed, *w.chain.GetVMConfig())
+	if env.packing == nil {
+		receipt, err = core.ApplyTransaction(w.chainConfig, w.chain, &env.coinbase, env.gasPool, env.state, env.header, tx, &env.header.GasUsed, *w.chain.GetVMConfig())
+	} else {
+		receipt, err = w.applyCandidate(env, tx)
+	}
 	if err != nil {
 		env.state.RevertToSnapshot(snap)
 		env.gasPool.SetGas(gp)
@@ -924,7 +935,12 @@ func (w *worker) applyTransaction(env *environment, tx *types.Transaction) (*typ
 	return receipt, err
 }
 
-func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transactionsByPriceAndNonce, interrupt *atomic.Int32) error {
+// commitTransactions scopes the policy to this batch of ordinary pool transactions.
+func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transactionsByPriceAndNonce, interrupt *atomic.Int32, packing *packingPolicy) error {
+	previous := env.packing
+	env.packing = packing
+	defer func() { env.packing = previous }()
+
 	gasLimit := env.header.GasLimit
 	if env.gasPool == nil {
 		env.gasPool = new(core.GasPool).AddGas(gasLimit)
@@ -1024,6 +1040,10 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 			env.tcount++
 			txs.Shift()
 			txSuccMeter.Mark(1)
+
+		case isPackingRejection(err):
+			w.recordPackingRejection(env, tx.Hash(), from, err)
+			txs.Pop()
 
 		default:
 			// Transaction is regarded as invalid, drop all consecutive transactions from
@@ -1141,6 +1161,7 @@ type generateParams struct {
 	withdrawals types.Withdrawals // List of withdrawals to include in block.
 	beaconRoot  *common.Hash      // The beacon root (cancun field).
 	noTxs       bool              // Flag whether an empty block without any transaction is expected
+	packing     *packingPolicy    // set only for full sequencer payloads
 
 	txs       types.Transactions // Deposit transactions to include at the start of the block
 	gasLimit  *uint64            // Optional gas limit override
@@ -1303,7 +1324,7 @@ func (w *worker) prepareWork(genParams *generateParams) (*environment, error) {
 // fillTransactions retrieves the pending transactions from the txpool and fills them
 // into the given sealing block. The transaction selection and ordering strategy can
 // be customized with the plugin in the future.
-func (w *worker) fillTransactions(interrupt *atomic.Int32, env *environment) error {
+func (w *worker) fillTransactions(interrupt *atomic.Int32, env *environment, packing *packingPolicy) error {
 	// TODO will remove after fix txpool perf issue
 	if interrupt != nil {
 		if signal := interrupt.Load(); signal != commitInterruptNone {
@@ -1359,7 +1380,7 @@ func (w *worker) fillTransactions(interrupt *atomic.Int32, env *environment) err
 		plainTxs := newTransactionsByPriceAndNonce(env.signer, localPlainTxs, env.header.BaseFee)
 		blobTxs := newTransactionsByPriceAndNonce(env.signer, localBlobTxs, env.header.BaseFee)
 
-		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt); err != nil {
+		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt, packing); err != nil {
 			return err
 		}
 	}
@@ -1367,7 +1388,7 @@ func (w *worker) fillTransactions(interrupt *atomic.Int32, env *environment) err
 		plainTxs := newTransactionsByPriceAndNonce(env.signer, remotePlainTxs, env.header.BaseFee)
 		blobTxs := newTransactionsByPriceAndNonce(env.signer, remoteBlobTxs, env.header.BaseFee)
 
-		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt); err != nil {
+		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt, packing); err != nil {
 			return err
 		}
 	}
@@ -1464,7 +1485,7 @@ func (w *worker) generateWork(genParams *generateParams) *newPayloadResult {
 				if w.chain.TxDAGEnabledWhenMine() {
 					newWork.state.MVStates().EnableAsyncGen()
 				}
-				err := w.fillTransactions(interrupt, newWork)
+				err := w.fillTransactions(interrupt, newWork, genParams.packing)
 				if errors.Is(err, errBlockInterruptedByTimeout) {
 					log.Warn("Block building is interrupted", "allowance", common.PrettyDuration(w.newpayloadTimeout), "parentHash", genParams.parentHash)
 					isBuildBlockInterruptCounter.Inc(1)
@@ -1476,7 +1497,7 @@ func (w *worker) generateWork(genParams *generateParams) *newPayloadResult {
 			if w.chain.TxDAGEnabledWhenMine() {
 				work.state.MVStates().EnableAsyncGen()
 			}
-			err := w.fillTransactionsAndBundles(interrupt, work)
+			err := w.fillTransactionsAndBundles(interrupt, work, genParams.packing)
 			wg.Wait()
 			timer.Stop() // don't need timeout interruption any more
 			if errors.Is(err, errFillBundleInterrupted) {
@@ -1490,7 +1511,7 @@ func (w *worker) generateWork(genParams *generateParams) *newPayloadResult {
 			if w.chain.TxDAGEnabledWhenMine() {
 				work.state.MVStates().EnableAsyncGen()
 			}
-			err := w.fillTransactions(interrupt, work)
+			err := w.fillTransactions(interrupt, work, genParams.packing)
 			timer.Stop() // don't need timeout interruption any more
 			if errors.Is(err, errBlockInterruptedByTimeout) {
 				log.Warn("Block building is interrupted", "allowance", common.PrettyDuration(w.newpayloadTimeout), "parentHash", genParams.parentHash)
@@ -1569,7 +1590,8 @@ func (w *worker) commitWork(interrupt *atomic.Int32, timestamp int64) {
 		return
 	}
 	// Fill pending transactions from the txpool into the block.
-	err = w.fillTransactions(interrupt, work)
+	// Pending blocks must not reject or evict transactions under the sequencer policy.
+	err = w.fillTransactions(interrupt, work, nil)
 	switch {
 	case err == nil:
 		// The entire block is filled, decrease resubmit interval in case

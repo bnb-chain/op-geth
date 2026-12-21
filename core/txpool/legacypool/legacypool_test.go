@@ -3079,3 +3079,55 @@ func BenchmarkMultiAccountBatchInsert(b *testing.B) {
 		pool.addRemotesSync([]*types.Transaction{tx})
 	}
 }
+
+type gasCapReorgChain struct {
+	*testBlockChain
+	blocks map[common.Hash]*types.Block
+}
+
+func (c *gasCapReorgChain) GetBlock(hash common.Hash, _ uint64) *types.Block {
+	return c.blocks[hash]
+}
+
+func TestReorgReinjectionGasCap(t *testing.T) {
+	for _, limit := range []uint64{0, 50000} {
+		db := rawdb.NewMemoryDatabase()
+		st, err := state.New(types.EmptyRootHash, state.NewDatabase(db), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := crypto.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.AddBalance(crypto.PubkeyToAddress(key.PublicKey), uint256.NewInt(1000000000))
+		chain := &gasCapReorgChain{
+			testBlockChain: newTestBlockChain(params.TestChainConfig, 10000000, st, new(event.Feed)),
+			blocks:         make(map[common.Hash]*types.Block),
+		}
+		parent := types.NewBlockWithHeader(chain.CurrentBlock())
+		atLimit := transaction(0, 50000, key)
+		above := transaction(1, 50001, key)
+		header := &types.Header{ParentHash: parent.Hash(), Number: big.NewInt(1), GasLimit: 10000000}
+		old := types.NewBlock(header, types.Transactions{atLimit, above}, nil, nil, trie.NewStackTrie(nil))
+		next := types.NewBlock(header, nil, nil, nil, trie.NewStackTrie(nil))
+		for _, block := range []*types.Block{parent, old, next} {
+			chain.blocks[block.Hash()] = block
+		}
+		pool := New(testTxPoolConfig, chain)
+		pool.SetMaxTxGas(limit)
+		if err := pool.Init(testTxPoolConfig.PriceLimit, parent.Header(), makeAddressReserver()); err != nil {
+			t.Fatal(err)
+		}
+		<-pool.initDoneCh
+		pool.mu.Lock()
+		pool.reset(old.Header(), next.Header())
+		pool.mu.Unlock()
+		gotAt, gotAbove := pool.Has(atLimit.Hash()), pool.Has(above.Hash())
+		pool.Close()
+		db.Close()
+		if !gotAt || gotAbove != (limit == 0) {
+			t.Fatalf("cap %d: at limit %t, above limit %t", limit, gotAt, gotAbove)
+		}
+	}
+}

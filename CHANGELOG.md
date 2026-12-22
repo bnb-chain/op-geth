@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.5.12
+
+Sequencers can now limit how many `CREATE`, `CREATE2` and `LOG0`–`LOG4` operations an individual transaction executes and how many bytes of log data it emits. These limits are disabled by default and apply only when selecting ordinary transactions from the local pool. Bundle processing and block validation are unchanged. No hard fork is required.
+
+Before upgrading, review `TxGasLimit` in `[Eth.Miner]`. A configured value below the default of 16,777,216 now limits the gas a transaction can declare at both pool admission and block selection. A value of zero uses the default.
+
+### MetaInfo
+
+Mandatory Update Required: No
+Target Audience: all opBNB Mainnet/Testnet node operators
+Procedure: binary replacement
+Schedule(Timeline): no scheduled upgrade timeline
+
+### What's Changed
+
+* [\#336](https://github.com/bnb-chain/op-geth/pull/336) miner: enforce optional per-transaction sequencer packing limits
+
+### Docker Images
+
+- ghcr.io/bnb-chain/op-geth:v0.5.12
+
+https://github.com/bnb-chain/op-geth/compare/v0.5.11...v0.5.12
+
 ## v0.5.11
 
 This release makes path-based state recovery after an unclean shutdown reliable: the node buffer list is rebuilt from ancient history without dropping the start-of-interval block, and withdrawal proofs collected during recovery are preserved. It also upgrades the Go toolchain and security-related dependencies. No hardfork is involved, so nodes can upgrade at their convenience.

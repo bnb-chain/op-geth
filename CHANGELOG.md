@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.12
+
+This maintenance release fixes several bugs.
+
 ## v0.5.11
 
 This release makes path-based state recovery after an unclean shutdown reliable: the node buffer list is rebuilt from ancient history without dropping the start-of-interval block, and withdrawal proofs collected during recovery are preserved. It also upgrades the Go toolchain and security-related dependencies. No hardfork is involved, so nodes can upgrade at their convenience.

@@ -277,6 +277,7 @@ type LegacyPool struct {
 	chain        BlockChain
 	gasTip       atomic.Pointer[uint256.Int]
 	maxTxGas     atomic.Uint64
+	admission    *txpool.PackingAdmission // immutable after Init
 	txFeed       event.Feed
 	reannoTxFeed event.Feed
 	signer       types.Signer
@@ -590,6 +591,19 @@ func (pool *LegacyPool) GetMaxTxGas() uint64 {
 	return pool.maxTxGas.Load()
 }
 
+// SetPackingAdmission is called once by the coordinator before Init.
+func (pool *LegacyPool) SetPackingAdmission(a *txpool.PackingAdmission) {
+	pool.admission = a
+}
+
+// RemovePackingTx removes only the exact hash. removeTx also demotes later
+// nonces, updates the miner cache and releases the address when appropriate.
+func (pool *LegacyPool) RemovePackingTx(hash common.Hash) {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	pool.removeTx(hash, true, true)
+}
+
 // SetMaxGas updates the maximum gas allowed per individual transaction.
 func (pool *LegacyPool) SetMaxTxGas(maxTxGas uint64) {
 	pool.maxTxGas.Store(maxTxGas)
@@ -690,7 +704,6 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) map[common.Address]
 	if filter.BaseFee != nil {
 		baseFeeBig = filter.BaseFee.ToBig()
 	}
-	pending := make(map[common.Address][]*txpool.LazyTransaction, len(pool.pending))
 	if currHeader := pool.chain.CurrentBlock(); currHeader != nil {
 		blockNumber = currHeader.Number.Uint64()
 		blockHash = currHeader.Hash()
@@ -701,6 +714,7 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) map[common.Address]
 		}
 	}
 	pendingTxs, localAddrs := pool.pendingCache.dump()
+	pending := make(map[common.Address][]*txpool.LazyTransaction, len(pendingTxs))
 	for addr, txs := range pendingTxs {
 		// remove nonce too low transactions
 		if len(staled) > 0 {
@@ -876,6 +890,13 @@ func (pool *LegacyPool) add(tx *types.Transaction, local bool) (replaced bool, e
 		log.Trace("Discarding already known transaction", "hash", hash)
 		knownTxMeter.Mark(1)
 		return false, txpool.ErrAlreadyKnown
+	}
+	// Recheck under the same lock as removal. Reorg reinjection also enters
+	// here directly, bypassing the public Add prefilter.
+	if pool.admission != nil {
+		if err := pool.admission.CheckTx(tx); err != nil {
+			return false, err
+		}
 	}
 	// Make the local flag. If it's from local source or it's from the network but
 	// the sender is marked as local previously, treat it as the local transaction.
@@ -1205,6 +1226,12 @@ func (pool *LegacyPool) Add(txs []*types.Transaction, local, sync bool) []error 
 			errs[i] = txpool.ErrAlreadyKnown
 			knownTxMeter.Mark(1)
 			continue
+		}
+		if pool.admission != nil {
+			if err := pool.admission.CheckTx(tx); err != nil {
+				errs[i] = err
+				continue
+			}
 		}
 		// Exclude transactions with basic errors, e.g invalid signatures and
 		// insufficient intrinsic gas as soon as possible and cache senders
@@ -1703,8 +1730,11 @@ func (pool *LegacyPool) reset(oldHead, newHead *types.Header) (demoteAddrs []com
 					}
 				}
 				lost := make([]*types.Transaction, 0, len(discarded))
+				// Reorg reinjection bypasses validateTxBasics. Apply the same
+				// local cap without changing block validation or nonce demotion.
+				maxGas := pool.GetMaxTxGas()
 				for _, tx := range types.TxDifference(discarded, included) {
-					if pool.Filter(tx) {
+					if pool.Filter(tx) && (maxGas == 0 || tx.Gas() <= maxGas) {
 						lost = append(lost, tx)
 					}
 				}

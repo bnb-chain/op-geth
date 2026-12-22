@@ -67,7 +67,8 @@ type BlockChain interface {
 // They exit the pool when they are included in the blockchain or evicted due to
 // resource constraints.
 type TxPool struct {
-	subpools []SubPool // List of subpools for specialized transaction handling
+	subpools  []SubPool // List of subpools for specialized transaction handling
+	admission *PackingAdmission
 
 	reservations map[common.Address]SubPool // Map with the account to pool reservations
 	reserveLock  sync.Mutex                 // Lock protecting the account reservations
@@ -82,6 +83,11 @@ type TxPool struct {
 // New creates a new transaction pool to gather, sort and filter inbound
 // transactions from the network.
 func New(gasTip uint64, chain BlockChain, subpools []SubPool) (*TxPool, error) {
+	return NewWithPackingAdmission(gasTip, chain, subpools, nil)
+}
+
+// NewWithPackingAdmission installs an optional local filter before journal import.
+func NewWithPackingAdmission(gasTip uint64, chain BlockChain, subpools []SubPool, admission *PackingAdmission) (*TxPool, error) {
 	// Retrieve the current head so that all subpools and this main coordinator
 	// pool will have the same starting state, even if the chain moves forward
 	// during initialization.
@@ -89,12 +95,16 @@ func New(gasTip uint64, chain BlockChain, subpools []SubPool) (*TxPool, error) {
 
 	pool := &TxPool{
 		subpools:     subpools,
+		admission:    admission,
 		reservations: make(map[common.Address]SubPool),
 		quit:         make(chan chan error),
 		term:         make(chan struct{}),
 		sync:         make(chan chan error),
 	}
 	for i, subpool := range subpools {
+		if s, ok := subpool.(packingSubPool); ok {
+			s.SetPackingAdmission(admission)
+		}
 		if err := subpool.Init(gasTip, head, pool.reserver(i, subpool)); err != nil {
 			for j := i - 1; j >= 0; j-- {
 				subpools[j].Close()

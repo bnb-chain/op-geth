@@ -318,6 +318,9 @@ func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus
 		bundleCache:        NewBundleCache(),
 		stateFixManager:    NewFixManager(),
 	}
+	if worker.packing != nil && chainConfig.IsOptimism() {
+		worker.packing.logSettings(config)
+	}
 	// Subscribe for transaction insertion events (whether from network or resurrects)
 	worker.txsSub = eth.TxPool().SubscribeTransactions(worker.txsCh, true)
 	// Subscribe events for blockchain
@@ -1042,7 +1045,7 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 			txSuccMeter.Mark(1)
 
 		case isPackingRejection(err):
-			w.recordPackingRejection(env, tx.Hash(), from, err)
+			w.recordPackingRejection(env, tx, from, err)
 			txs.Pop()
 
 		default:

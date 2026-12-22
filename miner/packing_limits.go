@@ -1,7 +1,6 @@
 package miner
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -91,44 +90,27 @@ func (c *PackingLimits) NewAdmission() (*txpool.PackingAdmission, error) {
 	if p == nil || !p.remove {
 		return nil, nil
 	}
-	ttl, capacity, err := c.cacheSettings()
-	if err != nil {
-		return nil, err
-	}
-	return txpool.NewPackingAdmission(ttl, capacity), nil
-}
-
-func (c *PackingLimits) cacheSettings() (time.Duration, int, error) {
 	ttl, capacity := 5*time.Minute, 100000
 	if c.ExceededTxCacheTTL != nil {
 		var err error
 		ttl, err = time.ParseDuration(*c.ExceededTxCacheTTL)
 		if err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 	}
 	if c.ExceededTxCacheSize != nil {
 		capacity = *c.ExceededTxCacheSize
 	}
 	if ttl < 0 || capacity < 0 {
-		return 0, 0, errors.New("negative transaction rejection cache TTL or capacity")
+		return nil, errors.New("negative transaction rejection cache TTL or capacity")
 	}
-	return ttl, capacity, nil
+	return txpool.NewPackingAdmission(ttl, capacity), nil
 }
 
 func (p *packingPolicy) logSettings(c *Config) {
-	var ttl time.Duration
-	var capacity int
-	if p.remove {
-		// NewAdmission already validated these settings during startup.
-		ttl, capacity, _ = c.PackingLimits.cacheSettings()
-	}
-	b := p.budget
 	log.Info("Transaction packing limits enabled", "txGasLimit", c.TxGasLimit,
-		"maxCreate", b.creates[0], "maxCreate2", b.creates[1], "maxTotalCreates", b.totalCreates,
-		"maxLog0", b.logs[0], "maxLog1", b.logs[1], "maxLog2", b.logs[2], "maxLog3", b.logs[3], "maxLog4", b.logs[4],
-		"maxTotalLogs", b.totalLogs, "maxLogDataSize", b.logData, "removeExceededTx", p.remove,
-		"cacheTTL", ttl.String(), "cacheSize", capacity)
+		"maxTotalCreates", p.budget.totalCreates, "maxTotalLogs", p.budget.totalLogs,
+		"maxLogDataSize", p.budget.logData, "removeExceededTx", p.remove)
 }
 
 // Consume only after comparing as uint64. Unlimited counters never change.
@@ -212,9 +194,7 @@ func (w *worker) recordPackingRejection(env *environment, tx *types.Transaction,
 		}
 		env.rejections.reasons[hash] = err
 	}
-	if log.Root().Enabled(context.Background(), log.LevelDebug) {
-		log.Debug("Sequencer skipped transaction", "hash", hash, "sender", from, "nonce", tx.Nonce(), "gas", tx.Gas(), "err", err)
-	}
+	log.Debug("Sequencer skipped transaction", "hash", hash, "sender", from, "nonce", tx.Nonce(), "gas", tx.Gas(), "err", err)
 }
 
 // applyCandidate runs only during metered selection. Each transaction gets a

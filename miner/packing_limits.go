@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -90,21 +91,44 @@ func (c *PackingLimits) NewAdmission() (*txpool.PackingAdmission, error) {
 	if p == nil || !p.remove {
 		return nil, nil
 	}
+	ttl, capacity, err := c.cacheSettings()
+	if err != nil {
+		return nil, err
+	}
+	return txpool.NewPackingAdmission(ttl, capacity), nil
+}
+
+func (c *PackingLimits) cacheSettings() (time.Duration, int, error) {
 	ttl, capacity := 5*time.Minute, 100000
 	if c.ExceededTxCacheTTL != nil {
 		var err error
 		ttl, err = time.ParseDuration(*c.ExceededTxCacheTTL)
 		if err != nil {
-			return nil, err
+			return 0, 0, err
 		}
 	}
 	if c.ExceededTxCacheSize != nil {
 		capacity = *c.ExceededTxCacheSize
 	}
 	if ttl < 0 || capacity < 0 {
-		return nil, errors.New("negative transaction rejection cache TTL or capacity")
+		return 0, 0, errors.New("negative transaction rejection cache TTL or capacity")
 	}
-	return txpool.NewPackingAdmission(ttl, capacity), nil
+	return ttl, capacity, nil
+}
+
+func (p *packingPolicy) logSettings(c *Config) {
+	var ttl time.Duration
+	var capacity int
+	if p.remove {
+		// NewAdmission already validated these settings during startup.
+		ttl, capacity, _ = c.PackingLimits.cacheSettings()
+	}
+	b := p.budget
+	log.Info("Transaction packing limits enabled", "txGasLimit", c.TxGasLimit,
+		"maxCreate", b.creates[0], "maxCreate2", b.creates[1], "maxTotalCreates", b.totalCreates,
+		"maxLog0", b.logs[0], "maxLog1", b.logs[1], "maxLog2", b.logs[2], "maxLog3", b.logs[3], "maxLog4", b.logs[4],
+		"maxTotalLogs", b.totalLogs, "maxLogDataSize", b.logData, "removeExceededTx", p.remove,
+		"cacheTTL", ttl.String(), "cacheSize", capacity)
 }
 
 // Consume only after comparing as uint64. Unlimited counters never change.
@@ -159,20 +183,38 @@ func (r *packingRejections) apply(block *types.Block) {
 	for _, tx := range block.Transactions() {
 		delete(r.reasons, tx.Hash())
 	}
+	if len(r.reasons) == 0 {
+		return
+	}
+	start := time.Now()
+	var creates, logs, logData int
 	for hash, err := range r.reasons {
+		switch err {
+		case errPackingCreates:
+			creates++
+		case errPackingLogs:
+			logs++
+		case errPackingData:
+			logData++
+		}
 		r.pool.RejectPackingTx(hash, err)
 	}
+	log.Info("Applied packing rejections", "number", block.NumberU64(), "rejected", len(r.reasons),
+		"creates", creates, "logs", logs, "logData", logData, "elapsed", common.PrettyDuration(time.Since(start)))
 }
 
 // Keep speculative rejections local until the winning payload is resolved.
-func (w *worker) recordPackingRejection(env *environment, hash common.Hash, from common.Address, err error) {
+func (w *worker) recordPackingRejection(env *environment, tx *types.Transaction, from common.Address, err error) {
+	hash := tx.Hash()
 	if env.packing != nil && env.packing.remove {
 		if env.rejections == nil {
 			env.rejections = &packingRejections{pool: w.eth.TxPool(), reasons: make(map[common.Hash]error)}
 		}
 		env.rejections.reasons[hash] = err
 	}
-	log.Debug("Sequencer skipped transaction", "hash", hash, "sender", from, "err", err)
+	if log.Root().Enabled(context.Background(), log.LevelDebug) {
+		log.Debug("Sequencer skipped transaction", "hash", hash, "sender", from, "nonce", tx.Nonce(), "gas", tx.Gas(), "err", err)
+	}
 }
 
 // applyCandidate runs only during metered selection. Each transaction gets a

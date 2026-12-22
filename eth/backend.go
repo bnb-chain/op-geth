@@ -307,6 +307,10 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		config.TxPool.Journal = stack.ResolvePath(config.TxPool.Journal)
 	}
 	legacyPool := legacypool.New(config.TxPool, eth.blockchain)
+	// Apply an explicit lower cap before the local journal is loaded.
+	if cap := config.Miner.TxGasLimit; cap > 0 && cap < params.MaxTxGas {
+		legacyPool.SetMaxTxGas(cap)
+	}
 
 	txPools := []txpool.SubPool{legacyPool}
 	if !eth.BlockChain().Config().IsOptimism() {
@@ -318,7 +322,16 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		bundlePool = bundlepool.New(config.BundlePool, config.Miner.Mev, eth.blockchain)
 		txPools = append(txPools, bundlePool)
 	}
-	eth.txPool, err = txpool.New(config.TxPool.PriceLimit, eth.blockchain, txPools)
+	// Local sequencer policy must be installed before journal recovery. It
+	// never changes the chain configuration or the block import path.
+	var admission *txpool.PackingAdmission
+	if eth.blockchain.Config().IsOptimism() && config.Miner.PackingLimits != nil {
+		admission, err = config.Miner.PackingLimits.NewAdmission()
+		if err != nil {
+			return nil, err
+		}
+	}
+	eth.txPool, err = txpool.NewWithPackingAdmission(config.TxPool.PriceLimit, eth.blockchain, txPools, admission)
 	if err != nil {
 		return nil, err
 	}

@@ -28,7 +28,7 @@ var (
 
 // fillTransactions retrieves the pending bundles and transactions from the txpool and fills them
 // into the given sealing block. The selection and ordering strategy can be extended in the future.
-func (w *worker) fillTransactionsAndBundles(interrupt *atomic.Int32, env *environment) error {
+func (w *worker) fillTransactionsAndBundles(interrupt *atomic.Int32, env *environment, packing *packingPolicy) error {
 	// TODO will remove after fix txpool perf issue
 	if interrupt != nil {
 		if signal := interrupt.Load(); signal != commitInterruptNone {
@@ -94,6 +94,9 @@ func (w *worker) fillTransactionsAndBundles(interrupt *atomic.Int32, env *enviro
 	if env.header.ExcessBlobGas != nil {
 		filter.BlobFee = uint256.MustFromBig(eip4844.CalcBlobFee(*env.header.ExcessBlobGas))
 	}
+	if cap := w.getTxGasLimit(); cap > 0 {
+		filter.GasLimitCap = cap
+	}
 	filter.OnlyPlainTxs, filter.OnlyBlobTxs = true, false
 	pendingPlainTxs := w.eth.TxPool().Pending(filter)
 
@@ -123,7 +126,7 @@ func (w *worker) fillTransactionsAndBundles(interrupt *atomic.Int32, env *enviro
 		plainTxs := newTransactionsByPriceAndNonce(env.signer, localPlainTxs, env.header.BaseFee)
 		blobTxs := newTransactionsByPriceAndNonce(env.signer, localBlobTxs, env.header.BaseFee)
 
-		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt); err != nil {
+		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt, packing); err != nil {
 			return err
 		}
 	}
@@ -131,7 +134,7 @@ func (w *worker) fillTransactionsAndBundles(interrupt *atomic.Int32, env *enviro
 		plainTxs := newTransactionsByPriceAndNonce(env.signer, remotePlainTxs, env.header.BaseFee)
 		blobTxs := newTransactionsByPriceAndNonce(env.signer, remoteBlobTxs, env.header.BaseFee)
 
-		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt); err != nil {
+		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt, packing); err != nil {
 			return err
 		}
 	}

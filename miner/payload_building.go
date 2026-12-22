@@ -101,6 +101,8 @@ type Payload struct {
 	lock     sync.Mutex
 	cond     *sync.Cond
 
+	rejections *packingRejections
+
 	err       error
 	stopOnce  sync.Once
 	interrupt *atomic.Int32 // interrupt signal shared with worker
@@ -152,6 +154,10 @@ func (payload *Payload) update(r *newPayloadResult, elapsed time.Duration, postF
 		payload.full = r.block
 		payload.fullFees = r.fees
 		payload.sidecars = r.sidecars
+		payload.rejections = nil
+		if r.env != nil {
+			payload.rejections = r.env.rejections
+		}
 
 		feesInEther := new(big.Float).Quo(new(big.Float).SetInt(r.fees), big.NewFloat(params.Ether))
 		log.Info("Updated payload",
@@ -203,8 +209,16 @@ func (payload *Payload) WaitFull() {
 }
 
 func (payload *Payload) resolve(onlyFull bool) *engine.ExecutionPayloadEnvelope {
+	var rejected *packingRejections
+	var selected *types.Block
 	payload.lock.Lock()
-	defer payload.lock.Unlock()
+	defer func() {
+		payload.lock.Unlock()
+		// Take the pool lock only after releasing the payload lock.
+		if rejected != nil {
+			rejected.apply(selected)
+		}
+	}()
 
 	// We interrupt any active building block to prevent it from adding more transactions,
 	// and if it is an update, don't attempt to seal the block.
@@ -229,6 +243,9 @@ func (payload *Payload) resolve(onlyFull bool) *engine.ExecutionPayloadEnvelope 
 	payload.stopBuilding()
 
 	if payload.full != nil {
+		// Consume only the winning update, once even for concurrent Resolve calls.
+		rejected, selected = payload.rejections, payload.full
+		payload.rejections = nil
 		return engine.BlockToExecutableData(payload.full, payload.fullFees, payload.sidecars)
 	} else if !onlyFull && payload.empty != nil {
 		return engine.BlockToExecutableData(payload.empty, big.NewInt(0), nil)
@@ -341,6 +358,10 @@ func (w *worker) buildPayload(args *BuildPayloadArgs) (*Payload, error) {
 		noTxs:       false,
 		txs:         args.Transactions,
 		gasLimit:    args.GasLimit,
+	}
+
+	if w.chainConfig.Optimism != nil {
+		fullParams.packing = w.packing
 	}
 
 	// Since we skip building the empty block when using the tx pool, we need to explicitly

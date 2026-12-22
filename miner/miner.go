@@ -111,6 +111,9 @@ type Config struct {
 	EffectiveGasCeil          uint64 // if non-zero, a gas ceiling to apply independent of the header's gaslimit value
 	TxGasLimit                uint64 // Maximum gas allowed per individual transaction
 
+	// Loaded from the top-level [Miner] section, separate from txpool limits.
+	PackingLimits *PackingLimits `toml:"-"`
+
 	Mev MevConfig // Mev configuration
 
 	ParallelTxDAGSenderPriv *ecdsa.PrivateKey // The private key for the parallel tx DAG sender

@@ -17,17 +17,20 @@
 package node
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethdb"
+	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/rpc"
 
@@ -635,4 +638,27 @@ func containsAPI(stackAPIs []rpc.API, api rpc.API) bool {
 		}
 	}
 	return false
+}
+
+func TestJWTSecretLogging(t *testing.T) {
+	var logs bytes.Buffer
+	defer log.SetDefault(log.Root())
+	log.SetDefault(log.NewLogger(log.JSONHandler(&logs)))
+
+	n := &Node{config: &Config{}}
+	for _, path := range []string{"", filepath.Join(t.TempDir(), "jwtsecret")} {
+		secret, err := n.obtainJWTSecret(path)
+		if err != nil || len(secret) != 32 {
+			t.Fatalf("JWT secret length %d, error %v", len(secret), err)
+		}
+		if path != "" {
+			loaded, err := n.obtainJWTSecret(path)
+			if err != nil || !bytes.Equal(secret, loaded) {
+				t.Fatalf("JWT secret did not round trip: %v", err)
+			}
+		}
+		if strings.Contains(logs.String(), fmt.Sprintf("%x", secret)) || strings.Contains(logs.String(), "crc32") {
+			t.Fatal("JWT secret or checksum logged")
+		}
+	}
 }

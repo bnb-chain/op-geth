@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -55,7 +56,7 @@ var (
 		Usage:       "Export configuration values in a TOML format",
 		ArgsUsage:   "<dumpfile (optional)>",
 		Flags:       flags.Merge(nodeFlags, rpcFlags),
-		Description: `Export configuration values in TOML format (to stdout by default).`,
+		Description: `Export configuration values in TOML format (to stdout by default), omitting the DAG private key, InfluxDB password and token, and Ethstats secret.`,
 	}
 
 	configFileFlag = &cli.StringFlag{
@@ -284,30 +285,61 @@ func makeFullNode(ctx *cli.Context) (*node.Node, ethapi.Backend) {
 // dumpConfig is the dumpconfig command.
 func dumpConfig(ctx *cli.Context) error {
 	_, cfg := makeConfigNode(ctx)
-	comment := ""
-
-	if cfg.Eth.Genesis != nil {
-		cfg.Eth.Genesis = nil
-		comment += "# Note: this config doesn't contain the genesis block.\n\n"
-	}
-
-	out, err := tomlSettings.Marshal(&cfg)
+	out, err := marshalDumpConfig(cfg)
 	if err != nil {
 		return err
 	}
-
-	dump := os.Stdout
-	if ctx.NArg() > 0 {
-		dump, err = os.OpenFile(ctx.Args().Get(0), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
-		if err != nil {
-			return err
-		}
-		defer dump.Close()
+	if ctx.NArg() == 0 {
+		_, err := os.Stdout.Write(out)
+		return err
 	}
-	dump.WriteString(comment)
-	dump.Write(out)
+	return writeDumpConfig(ctx.Args().Get(0), out)
+}
 
-	return nil
+// Sanitize a value copy only. Startup must still accept the original credentials.
+func marshalDumpConfig(cfg gethConfig) ([]byte, error) {
+	cfg.Metrics.InfluxDBPassword = ""
+	cfg.Metrics.InfluxDBToken = ""
+	cfg.Eth.Miner.ParallelTxDAGSenderPriv = nil
+	// Match ethstats.parseEthstatsURL, including node names containing colons.
+	s := cfg.Ethstats.URL
+	if at := strings.LastIndexByte(s, '@'); at < 0 || at == len(s)-1 {
+		cfg.Ethstats.URL = ""
+	} else if colon := strings.LastIndexByte(s[:at], ':'); colon >= 0 {
+		cfg.Ethstats.URL = s[:colon+1] + s[at:]
+	}
+
+	comment := "# DAG private key, InfluxDB password/token and Ethstats secret omitted. Check URLs before sharing.\n"
+	if cfg.Eth.Genesis != nil {
+		cfg.Eth.Genesis = nil
+		comment += "# Note: this config doesn't contain the genesis block.\n"
+	}
+	out, err := tomlSettings.Marshal(&cfg)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(comment+"\n"), out...), nil
+}
+
+// Replace existing dumps with a private file, even if the old mode was 0644.
+func writeDumpConfig(path string, out []byte) error {
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to replace non-regular file %q", path)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".dumpconfig-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(out)
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func applyMetricConfig(ctx *cli.Context, cfg *gethConfig) {

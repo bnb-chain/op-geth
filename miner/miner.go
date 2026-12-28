@@ -116,7 +116,7 @@ type Config struct {
 
 	Mev MevConfig // Mev configuration
 
-	ParallelTxDAGSenderPriv *ecdsa.PrivateKey // The private key for the parallel tx DAG sender
+	ParallelTxDAGSenderPriv *ecdsa.PrivateKey `toml:",omitempty"` // The private key for the parallel tx DAG sender
 }
 
 // DefaultConfig contains default settings for miner.
